@@ -598,8 +598,12 @@ class LiquidGlassRenderer: NSObject, MTKViewDelegate {
         pongPassDescriptor.colorAttachments[0].loadAction = .dontCare
         pongPassDescriptor.colorAttachments[0].storeAction = .store
                 // Step 1: Render gradients to ping texture
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pingPassDescriptor),
-           let pipeline = gradientPipelineState {
+        // NOTE: check the pipeline BEFORE creating the encoder. Creating the
+        // encoder first and then bailing on a nil pipeline abandons it without
+        // endEncoding(), which aborts in -[_MTLCommandEncoder dealloc] on newer
+        // Apple GPU drivers (e.g. M4/AGXG16G).
+        if let pipeline = gradientPipelineState,
+           let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pingPassDescriptor) {
             encoder.setRenderPipelineState(pipeline)
             
             var metalLayers = getMetalLayers()
@@ -937,19 +941,20 @@ class LiquidGlassRenderer: NSObject, MTKViewDelegate {
             }
         }
         
-        // Step 3: Copy final result to screen
-        guard let renderPassDescriptor = view.currentRenderPassDescriptor,
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor),
-              let pipeline = passthroughPipelineState else {
-            return
+        // Step 3: Copy final result to screen.
+        // Same rule as Step 1: confirm the descriptor AND pipeline before
+        // creating the encoder, so we never abandon an unended encoder (which
+        // aborts in -[_MTLCommandEncoder dealloc] on M4/AGXG16G). Always commit.
+        if let renderPassDescriptor = view.currentRenderPassDescriptor,
+           let pipeline = passthroughPipelineState,
+           let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) {
+            encoder.setRenderPipelineState(pipeline)
+            let finalTexture = isReadingFromPing ? pingTexture : pongTexture
+            encoder.setFragmentTexture(finalTexture, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            encoder.endEncoding()
         }
-        
-        encoder.setRenderPipelineState(pipeline)
-        let finalTexture = isReadingFromPing ? pingTexture : pongTexture
-        encoder.setFragmentTexture(finalTexture, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-        encoder.endEncoding()
-                // Present
+        // Present
         if let drawable = view.currentDrawable {
             commandBuffer.present(drawable)
         }
